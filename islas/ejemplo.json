@@ -1,0 +1,13 @@
+{
+  "nombre": "Isla 1 · Producto",
+  "account_id": "PEGAR id de la cuenta del CRM",
+  "portafolio": "PEGAR nombre e ID del portafolio",
+  "app_id": "PEGAR",
+  "app_secret": "PEGAR (Configuración → Básica de la app de ESTE portafolio)",
+  "token": "PEGAR token permanente del usuario del sistema de ESTE portafolio",
+  "waba_id": "PEGAR WABA ID real",
+  "phone_number_id": "",
+  "pin": "123456",
+  "verify_token": "PEGAR una palabra propia de esta isla",
+  "color": "#22c55e"
+}

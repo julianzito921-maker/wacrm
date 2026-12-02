@@ -35,14 +35,20 @@ export interface LecturaComprobante {
   fecha: string | null
   referencia: string | null
   tipo: string | null
+  /** Nombre de quien recibe el dinero (para «Validar beneficiario» del bloque de IA). */
+  beneficiario?: string | null
+  /** Nombre de quien paga. */
+  ordenante?: string | null
 }
 
 const PROMPT =
   'Analiza la imagen. Responde SOLO JSON: {"es_comprobante": bool, "monto": number|null, "moneda": string|null, ' +
   '"banco_destino": string|null, "ultimos_digitos_destino": string|null, "estado": "exitosa"|"pendiente"|"fallida"|"desconocido", ' +
-  '"fecha": string|null, "referencia": string|null, "tipo": "spei"|"oxxo"|"otro"|null}. ' +
+  '"fecha": string|null, "referencia": string|null, "tipo": "spei"|"oxxo"|"otro"|null, ' +
+  '"beneficiario": string|null, "ordenante": string|null}. ' +
   '"es_comprobante" es true solo si es un comprobante o ticket de un pago, transferencia o depósito. ' +
-  '"ultimos_digitos_destino" = los últimos 4 dígitos de la cuenta, CLABE o tarjeta a la que se envió el dinero.'
+  '"ultimos_digitos_destino" = los últimos 4 dígitos de la cuenta, CLABE o tarjeta a la que se envió el dinero. ' +
+  '"beneficiario" = nombre de quien recibe; "ordenante" = nombre de quien paga.'
 
 const lista = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean)
 

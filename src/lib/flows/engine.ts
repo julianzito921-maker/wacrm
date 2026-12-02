@@ -107,7 +107,7 @@ import {
   tieneFlujosEstandar,
 } from "./estandar";
 import { etiquetar, leerComprobanteDeMedio } from "@/lib/ventas/comprobante";
-import { combinarCondiciones, destinoBloqueIa, parsearSalidaIa, promptSistemaBloqueIa, puedeTransferir, reglasDeCondicion } from "./bloques-avanzados";
+import { combinarCondiciones, condicionElegida, mensajeParaModelo, parsearSalidaIa, promptSistemaBloqueIa, puedeTransferir, reglasDeCondicion, salidaComprobante } from "./bloques-avanzados";
 import { esperaProgramadaSegundos } from "./agenda";
 import { ejecutarHttpRequest } from "./http-request";
 import { generarMediaIA } from "./ai-media";
@@ -668,6 +668,49 @@ export async function iniciarFlujoAtencionFinalizada(args: {
     return { iniciado: r.consumed };
   } catch (err) {
     console.error("[flows] atención finalizada:", err instanceof Error ? err.message : err);
+    return { iniciado: false, motivo: "error" };
+  }
+}
+
+/**
+ * Arranca un flujo concreto para un contacto (habilidad «Disparar flujo»
+ * y follow-up de los agentes de IA). Corta la corrida activa del contacto
+ * si la hay, para que el flujo nuevo tome la conversación. Nunca lanza.
+ */
+export async function iniciarFlujoPorId(args: {
+  accountId: string;
+  userId: string;
+  contactId: string;
+  conversationId: string;
+  connectionId: string | null;
+  flowId: string;
+  motivo: string;
+}): Promise<{ iniciado: boolean; motivo?: string }> {
+  const db = supabaseAdmin();
+  try {
+    const flow = await loadFlow(db, args.flowId);
+    if (!flow || flow.status !== "active" || flow.account_id !== args.accountId || !flow.entry_node_id) {
+      return { iniciado: false, motivo: "flujo_inactivo" };
+    }
+    const activa = await loadActiveRunForContact(db, args.accountId, args.contactId);
+    if (activa) await endRun(db, activa.id, "cancelled", `reemplazada: ${args.motivo}`);
+    const nodes = await loadAllNodes(db, flow.id);
+    const r = await startNewRun(
+      db,
+      flow,
+      {
+        accountId: args.accountId,
+        userId: args.userId,
+        contactId: args.contactId,
+        conversationId: args.conversationId,
+        connectionId: args.connectionId,
+        message: { kind: "text", text: "", meta_message_id: `${args.motivo}-${Date.now()}` },
+      },
+      nodes,
+    );
+    return { iniciado: r.consumed };
+  } catch (err) {
+    console.error("[flows] iniciar por id:", err instanceof Error ? err.message : err);
     return { iniciado: false, motivo: "error" };
   }
 }
@@ -2061,6 +2104,21 @@ async function advanceFromNodeKey(
       return { outcome: "handed_off" };
     }
     if (node.node_type === "end") {
+      // «Agente de IA»: la conversación queda con el agente elegido (o el
+      // predeterminado) y con la IA encendida.
+      const agenteId = (node.config as { agent_id?: string } | null)?.agent_id;
+      if (run.conversation_id) {
+        await db
+          .from("conversations")
+          .update({
+            ...(agenteId ? { ai_agent_id: agenteId } : {}),
+            ai_autoreply_disabled: false,
+            agente_sin_avance: 0,
+            agente_seguimiento: 0,
+          })
+          .eq("id", run.conversation_id)
+          .then(() => undefined, () => undefined);
+      }
       await logEvent(db, run.id, "completed", node.node_key);
       await endRun(db, run.id, "completed", "end_node");
       return { outcome: "completed" };
@@ -3546,29 +3604,58 @@ async function transferirAFlujo(
   return res.outcome;
 }
 
-/** Bloque de IA: contexto + medios + DeepSeek + JSON + ruteo. */
+/**
+ * Bloque de IA, igual al de Leona:
+ *   1. comprobante (si está activo): válido → sus validaciones → salida;
+ *   2. la IA clasifica por condicionales (prioridad) o responde con el
+ *      prompt / comportamiento;
+ *   3. condicional elegida → ai.response = nombre de la salida, sin envío;
+ *      ninguna → ai.response = respuesta, se envía si está activo;
+ *   4. error del proveedor → motivo en la variable de fallo y salida
+ *      «Falla» (o la predeterminada si no está conectada).
+ */
 async function ejecutarAiBlock(
   db: AdminClient,
   run: FlowRunRow,
   cfg: AiBlockNodeConfig,
 ): Promise<string> {
-  const config = await configIaDeBloque(db, run.account_id, run.flow_id, cfg);
-  if (!config) return cfg.fallback_next;
+  const varSalida = cfg.output_var?.trim() || "ai.response";
+  const varFallo = cfg.fail_var?.trim() || "ai.fail.reason";
+  const guardar = async (valores: Record<string, unknown>) => {
+    Object.assign(run.vars, valores);
+    await db
+      .from("flow_runs")
+      .update({ vars: run.vars })
+      .eq("id", run.id)
+      .eq("transition_seq", run.transition_seq ?? 0);
+  };
+  const fallar = async (motivo: string): Promise<string> => {
+    await logEvent(db, run.id, "error", run.current_node_key, {
+      reason: "ai_block_failed",
+      detail: motivo,
+    });
+    await guardar({ [varFallo]: motivo });
+    return cfg.error_next || cfg.fallback_next;
+  };
 
-  const ventana = Math.min(Math.max(cfg.context_window ?? 10, 5), 20);
+  const config = await configIaDeBloque(db, run.account_id, run.flow_id, cfg, run.vars);
+  if (!config) return fallar("No hay IA configurada para este bloque.");
+
+  const conContexto = cfg.maintain_context !== false;
+  const ventana = conContexto ? Math.min(Math.max(cfg.context_window ?? 10, 1), 20) : 1;
   const { data: filas } = await db
     .from("messages")
     .select("*")
     .eq("conversation_id", run.conversation_id!)
     .order("created_at", { ascending: false })
-    .limit(ventana);
-  const mensajes = ((filas ?? []) as Array<Record<string, unknown>>).reverse();
-  const ultimoCliente = [...mensajes]
+    .limit(Math.max(ventana, 5));
+  const recientes = ((filas ?? []) as Array<Record<string, unknown>>).reverse();
+  const ultimoCliente = [...recientes]
     .reverse()
     .find((m) => m.sender_type === "customer");
+  const mensajes = recientes.slice(-ventana);
 
   let extra = "";
-  let comprobanteValido = false;
   const creds = await credencialesDeConversacion(
     db,
     run.conversation_id,
@@ -3583,7 +3670,23 @@ async function ejecutarAiBlock(
         accessToken: creds.accessToken,
       });
       if (lectura?.es_comprobante) {
-        comprobanteValido = true;
+        // «Extrae datos en el lead»: quedan como variables del flujo.
+        const datos = {
+          "comprobante.monto": lectura.monto ?? "",
+          "comprobante.banco": lectura.banco_destino ?? "",
+          "comprobante.ultimos_digitos": lectura.ultimos_digitos_destino ?? "",
+          "comprobante.beneficiario": lectura.beneficiario ?? "",
+          "comprobante.ordenante": lectura.ordenante ?? "",
+          "comprobante.fecha": lectura.fecha ?? "",
+          "comprobante.referencia": lectura.referencia ?? "",
+          "comprobante.estado": lectura.estado ?? "",
+        };
+        const { salida, next } = salidaComprobante(cfg, lectura);
+        if (next) {
+          await guardar({ ...datos, [varSalida]: salida, "ai.response": salida });
+          return next;
+        }
+        Object.assign(run.vars, datos);
         extra += `\nComprobante leído: ${JSON.stringify(lectura)}`;
       }
     } catch {
@@ -3633,22 +3736,20 @@ async function ejecutarAiBlock(
     }
   }
 
-  const plantilla = cfg.message_template || "{{last_user_message}}";
   const textoCliente = String(ultimoCliente?.content_text ?? "");
-  const mensaje = `${interpolateVars(plantilla, {
-    ...run.vars,
-    last_user_message: textoCliente,
-  })}${extra}`;
+  const mensaje = `${mensajeParaModelo(cfg.message_template, textoCliente, run.vars)}${extra}`;
 
   const systemPrompt = promptSistemaBloqueIa(cfg);
-  const contexto = mensajes.map((m) => ({
-    role:
-      m.sender_type === "customer"
-        ? ("user" as const)
-        : ("assistant" as const),
-    content: String(m.content_text ?? ""),
-  }));
-  if (textoCliente) contexto.pop();
+  const contexto = conContexto
+    ? mensajes.map((m) => ({
+        role:
+          m.sender_type === "customer"
+            ? ("user" as const)
+            : ("assistant" as const),
+        content: String(m.content_text ?? ""),
+      }))
+    : [];
+  if (conContexto && textoCliente && contexto.at(-1)?.role === "user") contexto.pop();
   contexto.push({ role: "user" as const, content: mensaje });
 
   let respuesta = "";
@@ -3659,21 +3760,18 @@ async function ejecutarAiBlock(
     respuesta = parsed.respuesta;
     salida = parsed.salida;
   } catch (err) {
-    await logEvent(db, run.id, "error", run.current_node_key, {
-      reason: "ai_block_failed",
-      detail: err instanceof Error ? err.message : String(err),
-    });
-    return cfg.fallback_next;
+    return fallar(err instanceof Error ? err.message : String(err));
   }
 
-  const varSalida = cfg.output_var?.trim() || "ai.response";
-  run.vars[varSalida] = respuesta;
-  await db
-    .from("flow_runs")
-    .update({ vars: run.vars })
-    .eq("id", run.id)
-    .eq("transition_seq", run.transition_seq ?? 0);
+  const elegida = condicionElegida(cfg.conditions, salida);
+  if (elegida) {
+    // Como Leona: la salida vinculada se guarda en ai.response; no se envía.
+    const nombre = elegida.label || elegida.id;
+    await guardar({ [varSalida]: nombre, "ai.response": nombre, [varFallo]: "" });
+    return elegida.next_node_key || cfg.fallback_next;
+  }
 
+  await guardar({ [varSalida]: respuesta, "ai.response": respuesta, [varFallo]: "" });
   if (cfg.auto_send && respuesta.trim()) {
     try {
       await engineSendText({
@@ -3687,26 +3785,57 @@ async function ejecutarAiBlock(
       /* no frena */
     }
   }
-
-  return destinoBloqueIa(cfg, salida, comprobanteValido);
+  return cfg.fallback_next;
 }
 
 /**
- * Configuración de IA de un bloque: la del flujo o la de la cuenta, con
- * el modelo del nodo si lo trae. La usa también el simulador del editor.
+ * Configuración de IA de un bloque: la propia del bloque (clave fija o
+ * variable global), la del flujo o la de la cuenta, con el modelo del
+ * nodo si lo trae. La usa también el simulador del editor.
  */
 export async function configIaDeBloque(
   db: AdminClient,
   accountId: string,
   flowId: string,
   cfg: AiBlockNodeConfig,
+  vars: Record<string, unknown> = {},
 ) {
+  if (cfg.credential_source === "block") return configIaPropiaDelBloque(cfg, vars);
   const config =
     cfg.credential_source === "flow"
       ? await cargarAiConfigDeFlujo(db, { flow_id: flowId }, cfg)
       : await loadAiConfig(db, accountId);
   if (!config) return null;
   return cfg.model ? { ...config, model: cfg.model } : config;
+}
+
+/** Clave propia del bloque, como «Clave manual o variable global» de Leona. */
+export function configIaPropiaDelBloque(
+  cfg: AiBlockNodeConfig,
+  vars: Record<string, unknown>,
+) {
+  const apiKey = interpolateVars(cfg.api_key ?? "", vars).trim();
+  if (!apiKey || !cfg.model?.trim()) return null;
+  const provider = cfg.provider ?? "openai_compatible";
+  return {
+    provider,
+    model: cfg.model.trim(),
+    baseUrl:
+      provider === "openai_compatible"
+        ? cfg.base_url?.trim() || "https://openrouter.ai/api/v1"
+        : null,
+    apiKey,
+    systemPrompt: null,
+    isActive: true,
+    autoReplyEnabled: false,
+    autoReplyMaxPerConversation: 3,
+    handoffAgentId: null,
+    embeddingsApiKey: null,
+    visionModel: null,
+    asrModel: null,
+    orquestador: true,
+    catalogStrict: false,
+  };
 }
 
 async function cargarAiConfigDeFlujo(

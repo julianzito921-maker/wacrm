@@ -57,6 +57,25 @@ export function createFakeDb(tables: FakeTables, failingTables: ReadonlySet<stri
         filters.push((r) => readColumn(r, column) === value);
         return builder;
       },
+      neq: (column: string, value: unknown) => {
+        filters.push((r) => readColumn(r, column) !== value);
+        return builder;
+      },
+      // `or` mínimo de PostgREST: «col.is.null,col.eq.valor».
+      or: (expr: string) => {
+        const partes = expr.split(",").map((p) => {
+          const [col, oper, ...resto] = p.split(".");
+          const valor = resto.join(".");
+          return (r: Row) =>
+            oper === "is" && valor === "null"
+              ? (readColumn(r, col) ?? null) === null
+              : oper === "eq"
+                ? String(readColumn(r, col)) === valor
+                : false;
+        });
+        filters.push((r) => partes.some((f) => f(r)));
+        return builder;
+      },
       is: (column: string, value: unknown) => {
         filters.push((r) => (readColumn(r, column) ?? null) === value);
         return builder;

@@ -80,10 +80,12 @@ export async function middleware(request: NextRequest) {
   }
 
   // API routes that need auth (not webhooks). D-API's webhook lives at
-  // /api/whatsapp/dapi/<id>/<secret> and authenticates by its URL secret.
+  // /api/whatsapp/dapi/<id>/<secret> and authenticates by its URL secret;
+  // the Botcake bridge does the same at /api/whatsapp/botcake/<id>/<secret>.
   if (!user && request.nextUrl.pathname.startsWith('/api/whatsapp/') &&
       !request.nextUrl.pathname.includes('/webhook') &&
-      !request.nextUrl.pathname.startsWith('/api/whatsapp/dapi/')) {
+      !request.nextUrl.pathname.startsWith('/api/whatsapp/dapi/') &&
+      !request.nextUrl.pathname.startsWith('/api/whatsapp/botcake/')) {
     return withRefreshedCookies(
       NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     )

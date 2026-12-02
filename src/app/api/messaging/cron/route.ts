@@ -14,6 +14,8 @@ import { procesarLote } from '@/lib/messaging/cola'
 import { evaluarAlertas } from '@/lib/messaging/riesgo'
 import { revisarCalidadDeNumeros } from '@/lib/messaging/calidad'
 import { avisarProblemasDelEmbudo } from '@/lib/messaging/avisos'
+import { procesarSeguimientos } from '@/lib/agentes/seguimiento'
+import { procesarTareasAgentes } from '@/lib/agentes/motor'
 
 /**
  * UN SOLO CRON PARA TODO (fase 4, §22).
@@ -101,6 +103,13 @@ export async function GET(request: Request) {
   // ---- 1d. Aviso a Julián por WhatsApp (19-nov-2026) ---------------
   //    Resumen de lo que falló en el embudo desde el último aviso.
   const aviso = await avisarProblemasDelEmbudo()
+
+  // ---- 1e. Follow-up de los agentes de IA (01-dic-2026) ------------
+  //    El lead se quedó en silencio: el agente vuelve a escribir (o dispara
+  //    un flujo) según los follow-ups del agente. Solo dentro de 24 h.
+  const seguimientos = await procesarSeguimientos(ahora)
+  //    Habilidades «el día que el lead diga» que ya vencieron.
+  const tareasAgentes = await procesarTareasAgentes(ahora)
 
   // ---- 2. Flujos: temporizadores vencidos (Smart Delay y «guardar
   //    respuesta», migración 077) y, para corridas viejas, el escaneo de siempre.
@@ -203,6 +212,8 @@ export async function GET(request: Request) {
     alertas,
     calidad,
     aviso: aviso ? { problemas: aviso } : null,
+    seguimientos,
+    tareasAgentes,
     flujos: { rescatados, retomadas, swept },
     automatizaciones: { processed, expired, requeued },
   })

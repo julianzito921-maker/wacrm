@@ -4,8 +4,7 @@ import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { configIaDeBloque } from "@/lib/flows/engine";
-import { parsearSalidaIa, promptSistemaBloqueIa } from "@/lib/flows/bloques-avanzados";
-import { interpolateVars } from "@/lib/flows/respuestas";
+import { mensajeParaModelo, parsearSalidaIa, promptSistemaBloqueIa } from "@/lib/flows/bloques-avanzados";
 import type { AiBlockNodeConfig } from "@/lib/flows/types";
 import { loadAiConfig } from "@/lib/ai/config";
 import { generateReply } from "@/lib/ai/generate";
@@ -89,22 +88,20 @@ export async function POST(request: Request) {
         .maybeSingle();
       if (!flujo) return NextResponse.json({ error: "flow_not_found" }, { status: 404 });
 
-      const config = await configIaDeBloque(db, accountId, flowId, cfg);
+      const config = await configIaDeBloque(db, accountId, flowId, cfg, vars);
       if (!config) {
         return NextResponse.json({ error: "ai_not_configured", code: "ai_not_configured" }, { status: 400 });
       }
 
       // Espejo de ejecutarAiBlock (sin leer fotos, audios ni PDF).
-      const ventana = Math.min(Math.max(cfg.context_window ?? 10, 5), 20);
+      const conContexto = cfg.maintain_context !== false;
+      const ventana = conContexto ? Math.min(Math.max(cfg.context_window ?? 10, 1), 20) : 1;
       const recientes = historial.slice(-ventana);
       const ultimoCliente = [...recientes].reverse().find((t) => t.rol === "cliente");
       const textoCliente = ultimoCliente?.texto ?? "";
-      const mensaje = interpolateVars(cfg.message_template || "{{last_user_message}}", {
-        ...vars,
-        last_user_message: textoCliente,
-      });
-      const contexto = aMensajes(recientes);
-      if (textoCliente) contexto.pop();
+      const mensaje = mensajeParaModelo(cfg.message_template, textoCliente, vars);
+      const contexto = conContexto ? aMensajes(recientes) : [];
+      if (conContexto && textoCliente && contexto.at(-1)?.role === "user") contexto.pop();
       contexto.push({ role: "user", content: mensaje || "(sin mensaje)" });
 
       const gen = await generateReply({

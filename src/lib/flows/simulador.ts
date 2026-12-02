@@ -26,6 +26,7 @@
 import { esperaProgramadaSegundos } from "./agenda";
 import {
   combinarCondiciones,
+  condicionElegida,
   destinoBloqueIa,
   puedeTransferir,
   reglasDeCondicion,
@@ -951,12 +952,18 @@ async function bloqueIa(ctx: Ctx, nodo: SimNodo, c: AiBlockNodeConfig): Promise<
   }
   if (!r) {
     evento(ctx, "ia_bloque_sin_servicio", nodo.node_key);
-    return c.fallback_next;
+    ctx.estado.vars[c.fail_var?.trim() || "ai.fail.reason"] = "sin servicio de IA";
+    return c.error_next || c.fallback_next;
   }
-  ctx.estado.vars[c.output_var?.trim() || "ai.response"] = r.respuesta;
-  if (c.auto_send && r.respuesta.trim()) emitirTexto(ctx, nodo.node_key, r.respuesta);
+  // Igual que el motor: condicional elegida → su nombre en ai.response y
+  // nada se envía; ninguna → la respuesta, enviada si está activo.
+  const elegida = condicionElegida(c.conditions, r.salida);
+  const valor = elegida ? elegida.label || elegida.id : r.respuesta;
+  ctx.estado.vars[c.output_var?.trim() || "ai.response"] = valor;
+  ctx.estado.vars["ai.response"] = valor;
+  if (!elegida && c.auto_send && r.respuesta.trim()) emitirTexto(ctx, nodo.node_key, r.respuesta);
   const destino = destinoBloqueIa(c, r.salida);
-  evento(ctx, "ia_bloque", nodo.node_key, { salida: r.salida ?? "default" });
+  evento(ctx, "ia_bloque", nodo.node_key, { salida: elegida ? elegida.id : "default" });
   return destino;
 }
 

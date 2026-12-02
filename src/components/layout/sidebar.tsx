@@ -36,6 +36,7 @@ import {
   UserCog,
   Users,
   Webhook,
+  FileText,
   Workflow,
   X,
   Zap,
@@ -129,6 +130,13 @@ const SECTIONS: NavSection[] = [
         href: "/settings?tab=webhooks",
         labelKey: "webhooks",
         icon: Webhook,
+        atajo: true,
+      },
+      // Plantillas de WhatsApp: pestaña de Configuración (atajo).
+      {
+        href: "/settings?tab=templates",
+        labelKey: "templates",
+        icon: FileText,
         atajo: true,
       },
       { href: "/broadcasts", labelKey: "massSends", icon: Radio },

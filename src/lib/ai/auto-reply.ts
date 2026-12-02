@@ -22,6 +22,22 @@ import { addContactTagAndDispatch } from '@/lib/contacts/tag-events'
 import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
+import {
+  agenteDeConversacion,
+  ejecutarHabilidades,
+  enHorarioComercial,
+  guardarDatos,
+  habilidadesPedidas,
+  humanoAsumio,
+  modeloDelMotor,
+  ordenDeRespuesta,
+  programarHabilidades,
+  separarProgramadas,
+} from '@/lib/agentes/motor'
+import { promptDelAgente } from '@/lib/agentes/prompt'
+import { separarMarcasAgente } from '@/lib/agentes/marcas'
+import { iniciarFlujoPorId } from '@/lib/flows/engine'
+import { avisarAJulian } from '@/lib/messaging/avisos'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -123,7 +139,7 @@ async function responder(args: DispatchArgs): Promise<void> {
 
     const { data: conv, error: convErr } = await db
       .from('conversations')
-      .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count')
+      .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count, ai_agent_id, agente_sin_avance, connection_id')
       .eq('id', conversationId)
       .maybeSingle()
     if (convErr || !conv) return
@@ -148,6 +164,41 @@ async function responder(args: DispatchArgs): Promise<void> {
         yaRespondido(recientes, inboundMessageId) &&
         esAcuseCorto(propio.content_type, propio.content_text)
       ) {
+        return
+      }
+    }
+
+    // Agente de IA tipo Leona (el de la conversación o el predeterminado).
+    // Sin agente creado, todo sigue como antes (ai_configs).
+    const convExtra = conv as unknown as {
+      ai_agent_id?: string | null
+      agente_sin_avance?: number | null
+      connection_id?: string | null
+    }
+    const agente = await agenteDeConversacion(db, accountId, convExtra.ai_agent_id)
+    if (agente) {
+      const cfgA = agente.configuracion
+      if (cfgA.parar_con_humano) {
+        const { data: ultimos } = await db
+          .from('messages')
+          .select('sender_type, ai_generated')
+          .eq('conversation_id', conversationId)
+          .order('created_at', { ascending: true })
+          .limit(30)
+        if (humanoAsumio((ultimos ?? []) as Array<{ sender_type?: string | null; ai_generated?: boolean | null }>)) {
+          await db.from('conversations').update({ ai_autoreply_disabled: true }).eq('id', conversationId)
+          return
+        }
+      }
+      if (cfgA.solo_horario && !(await enHorarioComercial(db, accountId))) return
+      // Búfer: espera a que la clienta deje de escribir; si llegó otro
+      // mensaje, ese turno contesta todo junto.
+      if (cfgA.buffer_segundos > 0 && inboundMessageId) {
+        await new Promise((r) => setTimeout(r, cfgA.buffer_segundos * 1000))
+        if (await hasNewerInbound(db, conversationId, inboundMessageId)) return
+      }
+      if (cfgA.parar_sin_avance && (convExtra.agente_sin_avance ?? 0) >= cfgA.max_sin_avance) {
+        await db.from('conversations').update({ ai_autoreply_disabled: true, status: 'open' }).eq('id', conversationId)
         return
       }
     }
@@ -183,17 +234,52 @@ async function responder(args: DispatchArgs): Promise<void> {
     }
 
     const memoria = await memoriaDe(conversationId)
+    // Con agente: su prompt y su motor; el conocimiento, el catálogo y la
+    // guía de la cuenta se suman igual que antes.
+    const configUsada: AiConfig = agente
+      ? {
+          ...config,
+          systemPrompt: promptDelAgente(agente, {
+            firmarAhora: agente.configuracion.firmar && (conv.ai_reply_count ?? 0) === 0,
+          }),
+          model: modeloDelMotor(agente.configuracion.motor, config.model),
+        }
+      : config
     const { systemPrompt, productos } = await promptAutoRespuesta({
       db,
       accountId,
-      config,
+      config: configUsada,
       messages,
       memoria,
     })
 
     // Si el modelo devuelve una respuesta vacía, se reintenta una vez; con el agente
     // siempre activo, si vuelve a fallar se contesta con el respaldo (nunca se queda callado).
-    const generar = () => generateReply({ config, systemPrompt, messages })
+    const generar = async () => {
+      try {
+        return await generateReply({ config: configUsada, systemPrompt, messages })
+      } catch (err) {
+        // «Si se acaba el token con el agente activo».
+        const msg = err instanceof Error ? err.message : String(err)
+        if (agente && /\b402\b|insufficient|credit|saldo|quota/i.test(msg)) {
+          const st = agente.configuracion.sin_tokens
+          if (st.modo === 'flujo' && st.flujo_id) {
+            await iniciarFlujoPorId({
+              accountId,
+              userId: configOwnerUserId,
+              contactId,
+              conversationId,
+              connectionId: convExtra.connection_id ?? null,
+              flowId: st.flujo_id,
+              motivo: 'agente-sin-tokens',
+            })
+          } else if (st.modo === 'notificar') {
+            await avisarAJulian(`⚠️ El agente «${agente.name}» se quedó sin saldo de IA y dejó de responder.`, `sin-tokens:${agente.id}`)
+          }
+        }
+        throw err
+      }
+    }
     const esVacia = (e: unknown) => (e as { code?: string })?.code === 'empty_response'
     let resultado: Awaited<ReturnType<typeof generateReply>>
     const t0 = Date.now()
@@ -307,13 +393,49 @@ async function responder(args: DispatchArgs): Promise<void> {
     // Ritmo humano: antes de cada mensaje se muestra «escribiendo…» y se espera según lo
     // largo del texto (lo que ya tardó el modelo cuenta para el primero). AI_ESCRIBIENDO=off lo quita.
     // [[ETIQUETA:x]] / [[BOTON:x]]: acciones internas; se quitan del texto y se ejecutan al final.
-    const acciones = separarAcciones(text)
+    // Marcas del agente: habilidades y datos; se quitan antes de enviar.
+    const marcas = separarMarcasAgente(text)
+    // «El día que el lead diga»: las de fecha futura se programan; el
+    // resto corre en este turno.
+    const { ahora: pedidas, programadas } = separarProgramadas(
+      agente ? habilidadesPedidas(agente, marcas.habilidades) : [],
+      marcas.fechas,
+    )
+    const orden = ordenDeRespuesta(pedidas)
+    const ctxAgente = {
+      accountId,
+      userId: configOwnerUserId,
+      contactId,
+      conversationId,
+      connectionId: convExtra.connection_id ?? null,
+      textoCliente: latestUserMessage(messages) ?? '',
+    }
+    let avance = 0
+    if (agente && programadas.length) {
+      await programarHabilidades(db, conversationId, agente, programadas)
+      avance += programadas.length
+    }
+    if (agente && marcas.datos.length) avance += await guardarDatos(agente, marcas.datos, ctxAgente)
+    if (agente && pedidas.length && orden === 'after') {
+      avance += (await ejecutarHabilidades(db, agente, pedidas, ctxAgente)).length
+    }
+    const acciones = separarAcciones(orden === 'none' ? '' : marcas.texto)
     // Cada PDF o audio es un mensaje más: entre texto y archivos la respuesta no pasa del
     // tope de mensajes seguidos (regla anti-baneo: 2), o el sobrante se bloquearía.
     const totalArchivos = (acciones.texto.match(/\[\[\s*ARCHIVO\s*:/gi) ?? []).length
-    const partes = splitReplyParts(acciones.texto, Math.max(1, maxPartes() - totalArchivos))
+    const partes = acciones.texto
+      ? splitReplyParts(
+          acciones.texto,
+          agente && !agente.configuracion.partir ? 1 : Math.max(1, maxPartes() - totalArchivos),
+        )
+      : []
     // [[ARCHIVO:clave]] → el archivo sale como adjunto (PDF/audio), nunca como enlace ni como texto.
-    const archivos = acciones.texto.toUpperCase().includes('ARCHIVO') ? await cargarArchivos(db, accountId) : {}
+    const archivos = acciones.texto.toUpperCase().includes('ARCHIVO')
+      ? {
+          ...(await cargarArchivos(db, accountId)),
+          ...Object.fromEntries((agente?.archivos ?? []).map((a) => [a.clave, { url: a.url, nombre: a.nombre, tipo: a.tipo, pie: undefined as string | undefined }])),
+        }
+      : {}
     for (let i = 0; i < partes.length; i++) {
       const { texto: textoParte, claves } = separarArchivos(partes[i])
       if (process.env.AI_ESCRIBIENDO !== 'off') {
@@ -356,6 +478,16 @@ async function responder(args: DispatchArgs): Promise<void> {
       }
     }
     await ejecutarAcciones(db, accountId, contactId, conversationId, acciones.etiquetas, acciones.botones)
+    if (agente) {
+      if (pedidas.length && orden !== 'after') {
+        avance += (await ejecutarHabilidades(db, agente, pedidas, ctxAgente)).length
+      }
+      // Respuestas seguidas sin avance (sin habilidad ni dato nuevo).
+      await db
+        .from('conversations')
+        .update({ agente_sin_avance: avance > 0 ? 0 : (convExtra.agente_sin_avance ?? 0) + 1 })
+        .eq('id', conversationId)
+    }
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)
   }

@@ -482,23 +482,30 @@ export function convertirFlujoLeona(
 
       case 'ai': {
         const c = accion('ai_call');
-        const condiciones = ((c.output_conditions as Array<Record<string, unknown>>) ?? [])
+        const claveSalida = (o: Record<string, unknown>) => String(o.key ?? o.output_key ?? o.id ?? '');
+        const condiciones = [...((c.output_conditions as Array<Record<string, unknown>>) ?? [])]
+          .sort((a, b) => (Number(a.priority) || 0) - (Number(b.priority) || 0))
           .map((o, i) => {
-            const id = claveVar(String(o.key ?? o.output_key ?? o.id ?? `c${i + 1}`));
+            const nombre = claveSalida(o) || `c${i + 1}`;
             return {
-              id,
-              label: String(o.label ?? o.description ?? id),
-              next_node_key: destino(sal.find((x) => x.condition_config?.output_key === (o.key ?? o.output_key ?? o.id))),
+              id: claveVar(nombre),
+              label: nombre,
+              prompt: String(o.prompt ?? o.label ?? o.description ?? '').slice(0, 200),
+              next_node_key: destino(sal.find((x) => x.condition_config?.output_key === claveSalida(o))),
             };
           })
           .filter((x) => x.id !== 'fallback');
-        const recibo = sal.find((x) => x.condition_config?.output_key === 'comprovante');
-        const resto =
-          buscar(sal, 'success') ??
-          sal.find((x) => x.condition_config?.output_key === (c.fallback_output_key ?? 'fallback'));
-        if (buscar(sal, 'failure')) avisos.push(`Bloque de IA ${key}: la salida «falla» no existe aquí; sigue por la principal.`);
+        const porClave = (k: string) => sal.find((x) => x.condition_config?.output_key === k);
+        const recibo = porClave('comprovante');
+        const pixMal = porClave('comprovante_pix_errada');
+        const nombreMal = porClave('comprovante_nome_errado');
+        const fallbackKey = String(c.fallback_output_key ?? 'fallback');
+        const resto = buscar(sal, 'success') ?? porClave(fallbackKey);
         if (typeof c.api_key === 'string' && c.api_key) {
           avisos.push(`Bloque de IA ${key}: usa la IA configurada en el WaCRM (la clave de Leona no se copia).`);
+        }
+        if (c.validate_receipt_pix_key) {
+          avisos.push(`Bloque de IA ${key}: «Validar clave Pix» pasa a «Validar CLABE»; escribe la CLABE esperada.`);
         }
         empujar('ai_block', {
           credential_source: 'account',
@@ -506,15 +513,24 @@ export function convertirFlujoLeona(
           prompt: convertirVariables(String(c.system_prompt ?? '')),
           message_template: convertirVariables(String(c.user_message ?? '')),
           output_var: claveVar(String(c.response_variable ?? 'ai_response')),
+          fail_var: String(c.fail_reason_variable ?? 'ai.fail.reason'),
           auto_send: c.auto_send_response !== false,
           understand_audio: Boolean(c.understand_audio),
           understand_image: Boolean(c.understand_image),
           understand_pdf: Boolean(c.understand_pdf),
           identify_receipt: Boolean(c.understand_receipt) || Boolean(recibo),
+          validate_clabe: Boolean(c.validate_receipt_pix_key),
+          validate_beneficiario: Boolean(c.validate_receipt_recipient),
+          expected_beneficiario: typeof c.expected_recipient_name === 'string' ? c.expected_recipient_name : undefined,
+          maintain_context: c.maintain_context !== false,
           context_window: Number(c.context_interactions) || 10,
           conditions: condiciones,
           ...(recibo ? { receipt_next: destino(recibo) } : {}),
-          fallback_next: destino(resto ?? buscar(sal, 'failure')),
+          ...(pixMal ? { clabe_wrong_next: destino(pixMal) } : {}),
+          ...(nombreMal ? { name_wrong_next: destino(nombreMal) } : {}),
+          fallback_label: fallbackKey === 'fallback' ? undefined : fallbackKey,
+          fallback_next: destino(resto),
+          ...(buscar(sal, 'failure') ? { error_next: destino(buscar(sal, 'failure')) } : {}),
         });
         break;
       }

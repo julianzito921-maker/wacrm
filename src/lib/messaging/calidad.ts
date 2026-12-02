@@ -16,7 +16,7 @@ import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { decrypt } from "@/lib/whatsapp/encryption";
 import { getPhoneNumberHealth } from "@/lib/whatsapp/meta-api";
 import { parseQualityRating, type QualityRating } from "@/lib/whatsapp/phone-health";
-import { diagnosticoNumero, retirarNumero } from "./retiro";
+import { diagnosticoNumero, retirarConexion } from "./retiro";
 import {
   alertarSalud,
   pausarBroadcastsDeConexiones,
@@ -91,17 +91,9 @@ export async function revisarCalidadDeNumeros(
           });
         }
         if (diag.retirar) {
-          await retirarNumero(fila.account_id, "Meta marcó el número como BANNED", info);
-          await db
-            .from("whatsapp_connections")
-            .update({
-              health_status: "blocked",
-              restriction_scope: "all",
-              health_reason: "Meta marcó el número como BANNED.",
-              last_health_event_at: new Date().toISOString(),
-              status: "disconnected",
-            })
-            .eq("id", fila.id);
+          // Solo ESTA conexión: archiva su historial, apaga sus flujos y
+          // plantillas, y la deja inactiva. Los demás números siguen.
+          await retirarConexion(fila.id, "Meta marcó el número como BANNED", info);
           salida.push({
             cuenta: fila.account_id,
             conexionId: fila.id,

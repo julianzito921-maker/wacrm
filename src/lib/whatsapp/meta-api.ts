@@ -12,6 +12,7 @@
 import { isBusinessScopedUserId } from './wa-identity'
 import { getT } from '@/lib/i18n/translate'
 import * as dapi from './dapi'
+import * as botcake from './botcake'
 
 const ti = getT('Validation.interactive')
 
@@ -162,6 +163,7 @@ export async function getPhoneNumberHealth(
   const { phoneNumberId, accessToken } = args
   // D-API no tiene calidad ni límites de Meta: la isla se reporta sana.
   if (dapi.esDapi(phoneNumberId)) return { id: phoneNumberId, status: 'CONNECTED' }
+  if (botcake.esBotcake(phoneNumberId)) return { id: phoneNumberId, status: 'CONNECTED' }
   const headers = { Authorization: `Bearer ${accessToken}` }
   const [response, limitResponse] = await Promise.all([
     fetch(`${META_API_BASE}/${phoneNumberId}?fields=id,display_phone_number,quality_rating,status,name_status,verified_name`, { headers }),
@@ -413,6 +415,9 @@ export async function sendTextMessage(
   if (dapi.esDapi(phoneNumberId)) {
     return dapi.enviarTexto({ apiKey: accessToken, phoneNumberId, to, text })
   }
+  if (botcake.esBotcake(phoneNumberId)) {
+    return botcake.enviarTexto({ apiKey: accessToken, phoneNumberId, to, text })
+  }
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
   const body: Record<string, unknown> = {
     messaging_product: 'whatsapp',
@@ -457,6 +462,9 @@ export async function sendCallPermissionRequest(
   const { phoneNumberId, accessToken, to, bodyText } = args
   if (dapi.esDapi(phoneNumberId)) {
     throw new Error('Las llamadas oficiales de Meta no existen en conexiones D-API (QR).')
+  }
+  if (botcake.esBotcake(phoneNumberId)) {
+    throw new Error('Las llamadas de Meta no se pueden pedir a través de Botcake.')
   }
   const body: Record<string, unknown> = {
     messaging_product: 'whatsapp',
@@ -598,6 +606,9 @@ export async function sendMediaMessage(
   if (dapi.esDapi(phoneNumberId)) {
     return dapi.enviarMedia({ apiKey: accessToken, phoneNumberId, to, kind, link, caption, filename })
   }
+  if (botcake.esBotcake(phoneNumberId)) {
+    return botcake.enviarMedia({ apiKey: accessToken, phoneNumberId, to, kind, link, caption })
+  }
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
 
   // Audio accepts neither caption nor filename per Meta's spec — adding
@@ -724,6 +735,19 @@ export async function sendTemplateMessage(
         parameters: params.map((p) => ({ type: 'text', text: String(p) })),
       },
     ]
+  }
+
+  // Botcake: la plantilla aprobada sale por su send_content.
+  if (botcake.esBotcake(phoneNumberId)) {
+    return botcake.enviarPlantillaBotcake({
+      apiKey: accessToken,
+      phoneNumberId,
+      to,
+      templateId: template?.meta_template_id,
+      language,
+      category: template?.category,
+      componentes: templatePayload.components as Parameters<typeof botcake.componentesParaBotcake>[0],
+    })
   }
 
   // API oficial por D-API: mismos componentes (formato Graph), por su API.
@@ -1001,6 +1025,8 @@ export async function sendReactionMessage(
   args: SendReactionMessageArgs
 ): Promise<MetaSendResult> {
   const { phoneNumberId, accessToken, to, targetMessageId, emoji } = args
+  // Botcake no tiene reacciones: se omite sin romper el envío.
+  if (botcake.esBotcake(phoneNumberId)) return { messageId: `botcake-${Date.now()}` }
   if (dapi.esDapi(phoneNumberId)) {
     return dapi.enviarReaccion({
       apiKey: accessToken, phoneNumberId, to, messageId: targetMessageId, emoji,
@@ -1058,7 +1084,7 @@ export async function sendTypingIndicator(
 ): Promise<void> {
   const { phoneNumberId, accessToken, messageId } = args
   // D-API pide el destinatario para «escribiendo…»; aquí solo hay el id.
-  if (dapi.esDapi(phoneNumberId)) return
+  if (dapi.esDapi(phoneNumberId) || botcake.esBotcake(phoneNumberId)) return
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
   const response = await fetch(url, {
     method: 'POST',
@@ -1172,6 +1198,17 @@ export async function sendInteractiveButtons(
     }
   }
 
+  if (botcake.esBotcake(phoneNumberId)) {
+    if (headerImageUrl) {
+      await botcake.enviarMedia({ apiKey: accessToken, phoneNumberId, to, kind: 'image', link: headerImageUrl })
+    }
+    return botcake.enviarTexto({
+      apiKey: accessToken,
+      phoneNumberId,
+      to,
+      text: dapi.textoDeMenu({ bodyText, headerText, footerText, opciones: buttons.map((b) => b.title) }),
+    })
+  }
   if (dapi.esDapi(phoneNumberId)) {
     if (headerImageUrl) {
       await dapi.enviarMedia({ apiKey: accessToken, phoneNumberId, to, kind: 'image', link: headerImageUrl })
@@ -1311,6 +1348,19 @@ export async function sendInteractiveList(
     }
   }
 
+  if (botcake.esBotcake(phoneNumberId)) {
+    return botcake.enviarTexto({
+      apiKey: accessToken,
+      phoneNumberId,
+      to,
+      text: dapi.textoDeMenu({
+        bodyText,
+        headerText,
+        footerText,
+        opciones: sections.flatMap((s) => s.rows.map((r) => r.title)),
+      }),
+    })
+  }
   if (dapi.esDapi(phoneNumberId)) {
     return dapi.enviarTexto({
       apiKey: accessToken,

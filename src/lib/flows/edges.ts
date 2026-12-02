@@ -23,7 +23,7 @@
  */
 
 import type { BuilderNode } from "@/components/flows/shared";
-import { aplicarConexionAiBlock } from "./bloques-avanzados";
+import { aplicarConexionAiBlock, salidasBloqueIa } from "./bloques-avanzados";
 
 export interface CanvasEdge {
   /** Stable per-edge id — required by React-Flow. */
@@ -294,17 +294,14 @@ export function deriveCanvasEdges(nodes: BuilderNode[]): CanvasEdge[] {
       }
 
       case "ai_block": {
-        const c = cfg as {
-          conditions?: Array<{ id?: string; label?: string; next_node_key?: string }>;
-          identify_receipt?: boolean;
-          receipt_next?: string;
-          fallback_next?: string;
-        };
-        const salidas: Array<[string, string | undefined, string | undefined]> = (c.conditions ?? [])
-          .filter((x) => typeof x.id === "string" && x.id)
-          .map((x) => [`cond:${x.id}`, x.next_node_key, x.label || x.id]);
-        if (c.identify_receipt) salidas.push(["receipt", c.receipt_next, "comprobante"]);
-        salidas.push(["fallback", c.fallback_next, undefined]);
+        // Mismas salidas que el lienzo; la predeterminada va sin etiqueta.
+        const salidas: Array<[string, string | undefined, string | undefined]> = salidasBloqueIa(
+          cfg as Parameters<typeof salidasBloqueIa>[0],
+        ).map((s) => [
+          s.id,
+          s.target,
+          s.id === "fallback" ? undefined : s.id === "receipt" ? "comprobante" : s.label,
+        ]);
         for (const [handle, target, label] of salidas) {
           if (!target || !knownKeys.has(target)) continue;
           edges.push({
@@ -503,20 +500,11 @@ export function outgoingSlots(node: BuilderNode): OutgoingSlot[] {
     case "connect_flow":
       return [];
 
-    case "ai_block": {
-      const c = cfg as {
-        conditions?: Array<{ id?: string; label?: string }>;
-        identify_receipt?: boolean;
-      };
-      const slots: OutgoingSlot[] = (c.conditions ?? [])
-        .filter((x) => typeof x.id === "string" && x.id)
-        .map((x) => ({ id: `cond:${x.id}`, label: x.label || x.id! }));
-      if (c.identify_receipt) {
-        slots.push({ id: "receipt", label: "Comprobante válido" });
-      }
-      slots.push({ id: "fallback", label: "Sin coincidencia" });
-      return slots;
-    }
+    case "ai_block":
+      return salidasBloqueIa(cfg as Parameters<typeof salidasBloqueIa>[0]).map((s) => ({
+        id: s.id,
+        label: s.label,
+      }));
 
     case "distributor": {
       const outs = (cfg as { outputs?: Array<{ id?: string; label?: string }> }).outputs ?? [];

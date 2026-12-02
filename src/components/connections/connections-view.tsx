@@ -12,6 +12,7 @@ import {
   BadgeCheck,
   RefreshCw,
   Search,
+  ShieldOff,
   Trash2,
   Wifi,
   WifiOff,
@@ -132,6 +133,7 @@ export function ConnectionsView() {
   const [guardando, setGuardando] = useState(false);
   const [sincronizando, setSincronizando] = useState<string | null>(null);
   const [borrar, setBorrar] = useState<string | null>(null);
+  const [retirar, setRetirar] = useState<string | null>(null);
   // Conectar por QR (D-API)
   const [qrAbierto, setQrAbierto] = useState(false);
   const [qrNombre, setQrNombre] = useState('');
@@ -371,6 +373,26 @@ export function ConnectionsView() {
     }
   };
 
+  // Número baneado: archiva su historial, apaga sus flujos, plantillas
+  // y el puente de Botcake, y deja la conexión inactiva (no se borra).
+  const retirarBaneado = async (id: string) => {
+    const res = await fetch(`/api/connections/${id}/retirar`, { method: 'POST' });
+    setRetirar(null);
+    const body = (await res.json().catch(() => ({}))) as {
+      resumen?: { conversacionesArchivadas: number; contactosArchivados: number; flujosApagados: number; errores: string[] };
+    };
+    if (!res.ok || !body.resumen) {
+      toast.error(t('genericError'));
+      return;
+    }
+    const r = body.resumen;
+    toast.success(
+      `Número retirado: ${r.conversacionesArchivadas} chats y ${r.contactosArchivados} contactos archivados, ${r.flujosApagados} flujos apagados.` +
+        (r.errores.length ? ` Revisar: ${r.errores.join('; ')}` : ''),
+    );
+    await cargar();
+  };
+
   const eliminar = async (id: string) => {
     const res = await fetch(`/api/connections/${id}`, { method: 'DELETE' });
     setBorrar(null);
@@ -603,7 +625,17 @@ export function ConnectionsView() {
                         }).format(new Date(c.last_synced_at))
                       : t('never')}
                   </p>
-                  {borrar === c.id ? (
+                  {retirar === c.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-slate-400">¿Retirar por baneo? Se archiva todo.</span>
+                      <Button size="sm" variant="destructive" onClick={() => void retirarBaneado(c.id)}>
+                        {t('yes')}
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setRetirar(null)}>
+                        {t('no')}
+                      </Button>
+                    </div>
+                  ) : borrar === c.id ? (
                     <div className="flex items-center gap-1.5">
                       <span className="text-[10px] text-slate-400">{t('confirmDelete')}</span>
                       <Button size="sm" variant="destructive" onClick={() => void eliminar(c.id)}>
@@ -623,6 +655,16 @@ export function ConnectionsView() {
                         aria-label={t('edit')}
                       >
                         <Pencil className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        className="text-amber-300 hover:text-amber-200"
+                        onClick={() => setRetirar(c.id)}
+                        aria-label="Retirar número baneado"
+                        title="Retirar número baneado (archiva su historial)"
+                      >
+                        <ShieldOff className="size-3.5" />
                       </Button>
                       <Button
                         size="icon-sm"

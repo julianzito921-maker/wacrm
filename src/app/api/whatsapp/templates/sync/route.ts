@@ -29,6 +29,7 @@ const t = getT('Api')
 
 const META_API_VERSION = 'v21.0'
 import { esSesionOficial, listarPlantillas, plantillaComoMeta, sesionDe } from '@/lib/whatsapp/dapi'
+import { esBotcake, listarPlantillasBotcake } from '@/lib/whatsapp/botcake'
 
 const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`
 
@@ -159,7 +160,9 @@ export async function POST() {
     let accessToken: string
     // Número oficial por D-API: las plantillas se leen de D-API.
     const oficialDapi = esSesionOficial(conn?.phone_number_id as string | undefined)
-    if (oficialDapi && conn?.access_token) {
+    // Puente Botcake: las plantillas se leen de Botcake (ya en formato Meta).
+    const porBotcake = esBotcake(conn?.phone_number_id as string | undefined)
+    if ((oficialDapi || porBotcake) && conn?.access_token) {
       accessToken = decrypt(conn.access_token as string)
     } else if (conn?.access_token && wabaId) {
       accessToken = decrypt(conn.access_token as string)
@@ -188,7 +191,21 @@ export async function POST() {
     const PAGE_CAP = 20
     let pageCount = 0
 
-    if (oficialDapi) {
+    if (porBotcake) {
+      try {
+        const lista = await listarPlantillasBotcake({
+          apiKey: accessToken,
+          phoneNumberId: conn!.phone_number_id as string,
+        })
+        metaTemplates.push(...(lista.map(plantillaComoMeta) as unknown as MetaTemplate[]))
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : 'Botcake' },
+          { status: 502 },
+        )
+      }
+      nextUrl = null
+    } else if (oficialDapi) {
       try {
         const lista = await listarPlantillas(accessToken, sesionDe(conn!.phone_number_id as string))
         metaTemplates.push(...(lista.map(plantillaComoMeta) as unknown as MetaTemplate[]))

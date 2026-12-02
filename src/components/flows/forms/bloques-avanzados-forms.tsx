@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { BuilderNode } from '../shared';
+import { MAX_CONDICIONES_IA, MAX_PROMPT_CONDICION } from '@/lib/flows/bloques-avanzados';
 import type {
   AiBlockNodeConfig,
   ConditionNodeConfig,
@@ -508,6 +509,12 @@ export function ConnectFlowForm({
   );
 }
 
+/**
+ * Bloque de IA en el orden del «Editar bloque de IA» de Leona:
+ * proveedor/clave → modelo → mensaje → variable → envío → prompt →
+ * audio/imagen/PDF → comprobante (+ validaciones) → condicionales →
+ * salida predeterminada → contexto → salida de falla.
+ */
 export function AiBlockForm({
   cfg,
   allNodes,
@@ -524,12 +531,29 @@ export function AiBlockForm({
   const condiciones = cfg.conditions ?? [];
   const guardarCond = (next: AiBlockNodeConfig['conditions']) =>
     onUpdateConfig({ conditions: next });
+  const fuente = cfg.credential_source ?? 'account';
+  const conContexto = cfg.maintain_context !== false;
+  const etiqueta = (texto: string) => <span className="text-muted-foreground text-xs font-medium">{texto}</span>;
+  const ayuda = (texto: string) => <p className="text-muted-foreground text-[11px] leading-snug">{texto}</p>;
+  const interruptor = (key: keyof AiBlockNodeConfig, label: string, help?: string) => (
+    <div key={key} className="flex items-start justify-between gap-2">
+      <div>
+        <span className="text-xs">{label}</span>
+        {help && ayuda(help)}
+      </div>
+      <Switch
+        checked={key === 'maintain_context' ? conContexto : Boolean(cfg[key])}
+        onCheckedChange={(v) => onUpdateConfig({ [key]: v === true })}
+      />
+    </div>
+  );
 
   return (
     <>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="space-y-1">
+        {etiqueta(t('aiProvider'))}
         <Select
-          value={cfg.credential_source ?? 'account'}
+          value={fuente}
           onValueChange={(v) => onUpdateConfig({ credential_source: v ?? 'account' })}
         >
           <SelectTrigger className="bg-muted">
@@ -538,87 +562,149 @@ export function AiBlockForm({
           <SelectContent>
             <SelectItem value="account">{t('aiAccountCredentials')}</SelectItem>
             <SelectItem value="flow">{t('aiManualCredentials')}</SelectItem>
+            <SelectItem value="block">{t('aiBlockCredentials')}</SelectItem>
           </SelectContent>
         </Select>
+      </div>
+      {fuente === 'block' && (
+        <div className="space-y-2">
+          <Select
+            value={cfg.provider ?? 'openai_compatible'}
+            onValueChange={(v) => onUpdateConfig({ provider: v ?? 'openai_compatible' })}
+          >
+            <SelectTrigger className="bg-muted">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="openai_compatible">OpenRouter / DeepSeek / compatible</SelectItem>
+              <SelectItem value="openai">OpenAI (GPT)</SelectItem>
+              <SelectItem value="anthropic">Anthropic (Claude)</SelectItem>
+            </SelectContent>
+          </Select>
+          <Input
+            type="password"
+            value={cfg.api_key ?? ''}
+            onChange={(e) => onUpdateConfig({ api_key: e.target.value })}
+            placeholder={`${t('aiApiKey')}: sk-… o {{vars.g_nombre}}`}
+            className="bg-muted font-mono text-xs"
+          />
+          {ayuda(t('aiApiKeyHelp'))}
+          {(cfg.provider ?? 'openai_compatible') === 'openai_compatible' && (
+            <Input
+              value={cfg.base_url ?? ''}
+              onChange={(e) => onUpdateConfig({ base_url: e.target.value })}
+              placeholder={`${t('aiBaseUrl')}: https://openrouter.ai/api/v1`}
+              className="bg-muted font-mono text-xs"
+            />
+          )}
+        </div>
+      )}
+      <div className="space-y-1">
+        {etiqueta(t('aiModel'))}
         <Input
           value={cfg.model ?? ''}
           onChange={(e) => onUpdateConfig({ model: e.target.value })}
-          placeholder={t('aiModel')}
-          className="bg-muted"
-        />
-      </div>
-      <Input
-        value={cfg.message_template ?? ''}
-        onChange={(e) => onUpdateConfig({ message_template: e.target.value })}
-        placeholder="{{last_user_message}}"
-        className="bg-muted"
-      />
-      <div className="grid grid-cols-2 gap-2">
-        <Input
-          value={cfg.output_var ?? 'ai.response'}
-          onChange={(e) => onUpdateConfig({ output_var: e.target.value })}
+          placeholder="deepseek/deepseek-chat, gpt-4o-mini…"
           className="bg-muted font-mono text-xs"
         />
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs">{t('aiAutoSend')}</span>
-          <Switch
-            checked={cfg.auto_send === true}
-            onCheckedChange={(v) => onUpdateConfig({ auto_send: v === true })}
-          />
-        </div>
       </div>
-      <textarea
-        value={cfg.prompt ?? ''}
-        onChange={(e) => onUpdateConfig({ prompt: e.target.value })}
-        rows={4}
-        placeholder={t('aiPrompt')}
-        className="border-border bg-muted w-full rounded-lg border p-2 text-xs"
-      />
-      {[
-        ['understand_audio', 'aiUnderstandAudio'],
-        ['understand_image', 'aiUnderstandImage'],
-        ['understand_pdf', 'aiUnderstandPdf'],
-        ['identify_receipt', 'aiIdentifyReceipt'],
-      ].map(([key, label]) => (
-        <div key={key} className="flex items-center justify-between gap-2">
-          <span className="text-xs">{t(label)}</span>
-          <Switch
-            checked={Boolean(cfg[key as keyof AiBlockNodeConfig])}
-            onCheckedChange={(v) => onUpdateConfig({ [key]: v === true })}
-          />
-        </div>
-      ))}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs">{t('aiContext')}</span>
-        <Input
-          type="number"
-          min={5}
-          max={20}
-          value={cfg.context_window ?? 10}
-          onChange={(e) =>
-            onUpdateConfig({
-              context_window: Math.min(Math.max(Number(e.target.value) || 10, 5), 20),
-            })
-          }
-          className="bg-muted w-20"
+      <div className="space-y-1">
+        {etiqueta(t('aiMessageToModel'))}
+        <textarea
+          value={cfg.message_template ?? ''}
+          onChange={(e) => onUpdateConfig({ message_template: e.target.value })}
+          rows={2}
+          placeholder="{{last_user_message}}"
+          className="border-border bg-muted w-full rounded-lg border p-2 font-mono text-xs"
         />
+        {ayuda(t('aiMessageHelp'))}
       </div>
-      <div className="space-y-2">
-        {condiciones.map((c) => (
-          <div key={c.id} className="border-border bg-card space-y-1.5 rounded-lg border p-2">
-            <div className="flex gap-2">
+      <div className="space-y-1">
+        {etiqueta(t('aiOutputVar'))}
+        <Input
+          value={cfg.output_var ?? ''}
+          onChange={(e) => onUpdateConfig({ output_var: e.target.value })}
+          placeholder="ai.response"
+          className="bg-muted font-mono text-xs"
+        />
+        {ayuda(t('aiOutputVarHelp'))}
+      </div>
+      {interruptor('auto_send', t('aiAutoSend'), t('aiAutoSendHelp'))}
+      <div className="space-y-1">
+        {etiqueta(t('aiPrompt'))}
+        <textarea
+          value={cfg.prompt ?? ''}
+          onChange={(e) => onUpdateConfig({ prompt: e.target.value })}
+          rows={6}
+          className="border-border bg-muted w-full rounded-lg border p-2 text-xs"
+        />
+        {ayuda(t('aiPromptHelp'))}
+      </div>
+      {interruptor('understand_audio', t('aiUnderstandAudio'))}
+      {interruptor('understand_image', t('aiUnderstandImage'))}
+      {interruptor('understand_pdf', t('aiUnderstandPdf'))}
+      {interruptor('identify_receipt', t('aiIdentifyReceipt'), t('aiReceiptHelp'))}
+      {cfg.identify_receipt && (
+        <div className="border-border space-y-2 rounded-lg border p-2">
+          {etiqueta(t('aiValidations'))}
+          {ayuda(t('aiValidationsHelp'))}
+          <NodeSelect
+            value={cfg.receipt_next ?? ''}
+            onChange={(v) => onUpdateConfig({ receipt_next: v })}
+            allNodes={allNodes}
+            currentKey={currentKey}
+            label={t('aiReceiptNext')}
+            t={t}
+          />
+          {interruptor('validate_clabe', t('aiValidateClabe'))}
+          {cfg.validate_clabe && (
+            <>
               <Input
-                value={c.label}
-                onChange={(e) =>
-                  guardarCond(
-                    condiciones.map((x) =>
-                      x.id === c.id ? { ...x, label: e.target.value } : x,
-                    ),
-                  )
-                }
-                placeholder={t('aiConditionLabel')}
-                className="bg-muted"
+                value={cfg.expected_clabe ?? ''}
+                onChange={(e) => onUpdateConfig({ expected_clabe: e.target.value })}
+                placeholder={t('aiExpectedClabe')}
+                className="bg-muted font-mono text-xs"
               />
+              <NodeSelect
+                value={cfg.clabe_wrong_next ?? ''}
+                onChange={(v) => onUpdateConfig({ clabe_wrong_next: v })}
+                allNodes={allNodes}
+                currentKey={currentKey}
+                label={t('aiClabeWrongNext')}
+                t={t}
+              />
+            </>
+          )}
+          {interruptor('validate_beneficiario', t('aiValidateName'))}
+          {cfg.validate_beneficiario && (
+            <>
+              <Input
+                value={cfg.expected_beneficiario ?? ''}
+                onChange={(e) => onUpdateConfig({ expected_beneficiario: e.target.value })}
+                placeholder={t('aiExpectedName')}
+                className="bg-muted text-xs"
+              />
+              <NodeSelect
+                value={cfg.name_wrong_next ?? ''}
+                onChange={(v) => onUpdateConfig({ name_wrong_next: v })}
+                allNodes={allNodes}
+                currentKey={currentKey}
+                label={t('aiNameWrongNext')}
+                t={t}
+              />
+            </>
+          )}
+        </div>
+      )}
+      <div className="space-y-2">
+        {etiqueta(t('aiConditionsTitle'))}
+        {ayuda(t('aiConditionsHelp'))}
+        {condiciones.map((c, i) => (
+          <div key={c.id} className="border-border bg-card space-y-1.5 rounded-lg border p-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium">
+                {t('aiPriority')} {i + 1}
+              </span>
               <button
                 type="button"
                 className="text-destructive text-xs"
@@ -627,6 +713,35 @@ export function AiBlockForm({
                 ×
               </button>
             </div>
+            <textarea
+              value={c.prompt ?? ''}
+              maxLength={MAX_PROMPT_CONDICION}
+              onChange={(e) =>
+                guardarCond(
+                  condiciones.map((x) =>
+                    x.id === c.id ? { ...x, prompt: e.target.value.slice(0, MAX_PROMPT_CONDICION) } : x,
+                  ),
+                )
+              }
+              rows={2}
+              placeholder={t('aiConditionPrompt')}
+              className="border-border bg-muted w-full rounded-lg border p-2 text-xs"
+            />
+            <p className="text-muted-foreground text-right text-[10px]">
+              {(c.prompt ?? '').length}/{MAX_PROMPT_CONDICION}
+            </p>
+            <Input
+              value={c.label}
+              onChange={(e) =>
+                guardarCond(
+                  condiciones.map((x) =>
+                    x.id === c.id ? { ...x, label: e.target.value } : x,
+                  ),
+                )
+              }
+              placeholder={t('aiConditionOutput')}
+              className="bg-muted font-mono text-xs"
+            />
             <NodeSelect
               value={c.next_node_key}
               onChange={(v) =>
@@ -643,7 +758,7 @@ export function AiBlockForm({
             />
           </div>
         ))}
-        {condiciones.length < 10 && (
+        {condiciones.length < MAX_CONDICIONES_IA && (
           <Button
             variant="outline"
             size="sm"
@@ -653,6 +768,7 @@ export function AiBlockForm({
                 {
                   id: `c${Date.now()}`,
                   label: '',
+                  prompt: '',
                   next_node_key: '',
                 },
               ])
@@ -662,24 +778,60 @@ export function AiBlockForm({
           </Button>
         )}
       </div>
-      {cfg.identify_receipt && (
+      <div className="border-border space-y-1.5 rounded-lg border p-2">
+        <Input
+          value={cfg.fallback_label ?? ''}
+          onChange={(e) => onUpdateConfig({ fallback_label: e.target.value })}
+          placeholder={`${t('aiFallbackLabel')}: Predeterminada`}
+          className="bg-muted text-xs"
+        />
         <NodeSelect
-          value={cfg.receipt_next ?? ''}
-          onChange={(v) => onUpdateConfig({ receipt_next: v })}
+          value={cfg.fallback_next ?? ''}
+          onChange={(v) => onUpdateConfig({ fallback_next: v })}
           allNodes={allNodes}
           currentKey={currentKey}
-          label={t('aiReceiptNext')}
+          label={t('aiFallbackNext')}
           t={t}
         />
+        {ayuda(t('aiFallbackHelp'))}
+      </div>
+      {interruptor('maintain_context', t('aiMaintainContext'))}
+      {conContexto && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs">{t('aiContextCount')}</span>
+          <Input
+            type="number"
+            min={1}
+            max={20}
+            value={cfg.context_window ?? 10}
+            onChange={(e) =>
+              onUpdateConfig({
+                context_window: Math.min(Math.max(Number(e.target.value) || 10, 1), 20),
+              })
+            }
+            className="bg-muted w-20"
+          />
+        </div>
       )}
-      <NodeSelect
-        value={cfg.fallback_next ?? ''}
-        onChange={(v) => onUpdateConfig({ fallback_next: v })}
-        allNodes={allNodes}
-        currentKey={currentKey}
-        label={t('aiFallbackNext')}
-        t={t}
-      />
+      <div className="space-y-1.5">
+        <NodeSelect
+          value={cfg.error_next ?? ''}
+          onChange={(v) => onUpdateConfig({ error_next: v })}
+          allNodes={allNodes}
+          currentKey={currentKey}
+          label={t('aiErrorNext')}
+          t={t}
+        />
+        <div className="space-y-1">
+          {etiqueta(t('aiFailVar'))}
+          <Input
+            value={cfg.fail_var ?? ''}
+            onChange={(e) => onUpdateConfig({ fail_var: e.target.value })}
+            placeholder="ai.fail.reason"
+            className="bg-muted font-mono text-xs"
+          />
+        </div>
+      </div>
     </>
   );
 }

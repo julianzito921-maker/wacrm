@@ -804,7 +804,9 @@ export function TemplateManager() {
                               term: a.term ?? '',
                               category: a.category ?? '',
                             })
-                          : t('policyMarketingOptOut')}
+                          : a.code === 'regla_meta'
+                            ? a.mensaje
+                            : t('policyMarketingOptOut')}
                       </li>
                     ))}
                   </ul>

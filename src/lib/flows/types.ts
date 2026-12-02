@@ -382,29 +382,66 @@ export interface ConnectFlowNodeConfig {
 
 export interface AiBlockCondition {
   id: string;
+  /** «Salida vinculada»: nombre de la salida; se guarda en ai.response. */
   label: string;
+  /** Cuándo se elige esta salida (máx. 200 caracteres). Orden = prioridad. */
+  prompt?: string;
   next_node_key: string;
 }
 
+/** Proveedores que el bloque puede usar con su propia clave. */
+export type AiBlockProvider = "openai" | "anthropic" | "openai_compatible";
+
 /**
- * Bloque de IA (DeepSeek): prompt + comprensión de audio/imagen/PDF,
- * comprobante, condicionales inteligentes y contexto.
+ * Bloque de IA, igual al «Bloque de IA» de Leona:
+ *   - proveedor/clave: la IA de la cuenta, la del flujo o una propia
+ *     del bloque (clave fija o variable global {{vars.g_x}});
+ *   - mensaje al modelo, variable de respuesta (además siempre en
+ *     ai.response) y variable de fallo;
+ *   - envío automático, prompt/comportamiento, audio/imagen/PDF;
+ *   - comprobante con validación de CLABE y de beneficiario (cada una
+ *     es una salida);
+ *   - hasta 10 condicionales con prompt y prioridad; si gana una, la
+ *     respuesta es el nombre de la salida y NO se manda nada;
+ *   - salida predeterminada (la IA responde con el prompt) y salida
+ *     de falla (error del proveedor);
+ *   - mantener contexto (1–20 interacciones).
  */
 export interface AiBlockNodeConfig {
-  credential_source?: "account" | "flow";
+  credential_source?: "account" | "flow" | "block";
+  /** Solo con credential_source = "block". */
+  provider?: AiBlockProvider;
+  base_url?: string;
+  /** Clave fija o {{vars.g_nombre}} (variable global). */
+  api_key?: string;
   model?: string;
   message_template?: string;
   output_var?: string;
+  /** Dónde se guarda el motivo de una falla. Por defecto ai.fail.reason. */
+  fail_var?: string;
   auto_send?: boolean;
   prompt?: string;
   understand_audio?: boolean;
   understand_image?: boolean;
   understand_pdf?: boolean;
   identify_receipt?: boolean;
+  validate_clabe?: boolean;
+  /** CLABE, cuenta o tarjeta esperada (se comparan los últimos 4). */
+  expected_clabe?: string;
+  validate_beneficiario?: boolean;
+  expected_beneficiario?: string;
+  /** Sin definir = true (así se portaban los bloques viejos). */
+  maintain_context?: boolean;
   context_window?: number;
   conditions?: AiBlockCondition[];
   receipt_next?: string;
+  clabe_wrong_next?: string;
+  name_wrong_next?: string;
+  /** Nombre de la salida predeterminada. */
+  fallback_label?: string;
   fallback_next: string;
+  /** Error del proveedor. Vacío = sigue por la predeterminada. */
+  error_next?: string;
 }
 
 /**
@@ -459,7 +496,10 @@ export interface MoveKanbanNodeConfig {
 }
 
 // Terminal nodes carry no config — they just stop the run.
-export type EndNodeConfig = Record<string, never>;
+/** «Agente de IA»: el flujo termina y la conversación queda con este agente (vacío = el predeterminado). */
+export interface EndNodeConfig {
+  agent_id?: string;
+}
 
 /**
  * Total union — every concrete node_type the v1 engine understands.

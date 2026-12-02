@@ -165,7 +165,9 @@ describe("simulador del embudo", () => {
     const r = await arrancar(estadoInicial("f1"), f, {
       iaBloque: async () => ({ respuesta: "¡Claro!", salida: "compra" }),
     });
-    expect(textos(r.salidas)).toEqual(["¡Claro!", "Te paso el pago"]);
+    // Como Leona: la condicional elegida solo rutea; su texto no se envía.
+    expect(textos(r.salidas)).toEqual(["Te paso el pago"]);
+    expect(r.estado.vars["ai.response"]).toBe("Quiere comprar");
 
     const sinIa = await arrancar(estadoInicial("f1"), f);
     expect(textos(sinIa.salidas)).toEqual(["¿Qué duda tienes?"]);

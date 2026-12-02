@@ -24,6 +24,7 @@
  * renders the advanced rows.
  */
 
+import { AgenteIaForm } from './agente-ia-form';
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Loader2,
@@ -450,9 +451,11 @@ export function NodeConfigForm({
 
     case "end":
       return (
-        <p className="text-xs text-muted-foreground">
-          {t("endNodeHelp")}
-        </p>
+        <AgenteIaForm
+          cfg={cfg as { agent_id?: string }}
+          onUpdateConfig={onUpdateConfig}
+          ayuda={t("endNodeHelp")}
+        />
       );
   }
 }

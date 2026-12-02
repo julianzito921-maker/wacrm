@@ -8,6 +8,10 @@ import { buildSystemPrompt } from '@/lib/ai/defaults'
 import { latestUserMessage } from '@/lib/ai/query'
 import { AiError, type ChatMessage } from '@/lib/ai/types'
 import { getT } from '@/lib/i18n/translate'
+import { normalizarAgente } from '@/lib/agentes/tipos'
+import { promptDelAgente } from '@/lib/agentes/prompt'
+import { separarMarcasAgente } from '@/lib/agentes/marcas'
+import { modeloDelMotor } from '@/lib/agentes/motor'
 
 const t = getT('Api')
 
@@ -75,20 +79,49 @@ export async function POST(request: Request) {
       )
     }
 
+    // «Prueba en vivo» del editor de agentes: mismo prompt y motor que
+    // usará el agente con clientes reales. Las marcas [[…]] se quitan y
+    // se devuelven aparte para ver qué habilidad o dato disparó.
+    const agenteId = typeof body?.agent_id === 'string' ? body.agent_id : ''
+    let agente: ReturnType<typeof normalizarAgente> | null = null
+    if (agenteId) {
+      const { data: fila } = await supabase
+        .from('ai_agents')
+        .select('*')
+        .eq('id', agenteId)
+        .eq('account_id', accountId)
+        .maybeSingle()
+      if (!fila) return NextResponse.json({ error: 'not_found' }, { status: 404 })
+      agente = normalizarAgente(fila as Record<string, unknown>)
+    }
+    const configUsada = agente
+      ? { ...config, model: modeloDelMotor(agente.configuracion.motor, config.model) }
+      : config
+
     const knowledge = await retrieveKnowledge(
       supabase,
       accountId,
-      config,
+      configUsada,
       latestUserMessage(messages),
     )
     const systemPrompt = buildSystemPrompt({
-      userPrompt: config.systemPrompt,
+      userPrompt: agente
+        ? promptDelAgente(agente, {
+            firmarAhora: agente.configuracion.firmar && !messages.some((m) => m.role === 'assistant'),
+          })
+        : config.systemPrompt,
       mode: 'auto_reply',
       knowledge,
     })
 
-    const { text, handoff } = await generateReply({ config, systemPrompt, messages })
-    return NextResponse.json({ reply: text, handoff })
+    const { text, handoff } = await generateReply({ config: configUsada, systemPrompt, messages })
+    if (!agente) return NextResponse.json({ reply: text, handoff })
+    const marcas = separarMarcasAgente(text ?? '')
+    const habilidades = agente.habilidades
+      .filter((h) => marcas.habilidades.includes(h.id))
+      .map((h) => ({ id: h.id, situacion: h.situacion, accion: h.accion, respuesta: h.respuesta, fecha: marcas.fechas[h.id] ?? null }))
+    const reply = habilidades.some((h) => h.respuesta === 'none') ? '' : marcas.texto
+    return NextResponse.json({ reply, handoff, habilidades, datos: marcas.datos })
   } catch (err) {
     if (err instanceof AiError) {
       return NextResponse.json(

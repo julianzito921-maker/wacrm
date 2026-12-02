@@ -9,9 +9,11 @@
 import type { TemplatePayload } from "./template-validators";
 
 export interface AvisoPolitica {
-  code: "commerce_term" | "marketing_without_opt_out";
+  code: "commerce_term" | "marketing_without_opt_out" | "regla_meta";
   term?: string;
   category?: string;
+  /** Solo en «regla_meta»: el aviso ya escrito en español. */
+  mensaje?: string;
 }
 
 const TERMINOS: Array<{ category: string; terms: string[] }> = [
@@ -97,5 +99,80 @@ export function analizarPlantilla(payload: TemplatePayload): AvisoPolitica[] {
     avisos.push({ code: "marketing_without_opt_out" });
   }
 
+  for (const mensaje of reglasMeta(payload)) avisos.push({ code: "regla_meta", mensaje });
+
   return avisos;
+}
+
+// ------------------------------------------------------------
+// Reglas de Meta que más rechazan o recategorizan (investigación del
+// 01-dic-2026: doc oficial de categorías y componentes + guías de BSP).
+// Son avisos, no bloqueos.
+// ------------------------------------------------------------
+
+/** Palabras que convierten una UTILITY en MARKETING (Meta la recategoriza). */
+const PROMOCIONALES = [
+  "descuento", "promo", "promocion", "oferta", "gratis", "regalo", "cupon", "rebaja",
+  "aprovecha", "ultimos", "ultimas", "solo hoy", "por tiempo limitado", "compra ya",
+  "compralo", "no te lo pierdas", "2x1", "envio gratis", "black friday", "buen fin",
+];
+
+/** Promesas de salud o resultado garantizado: Meta las marca como engañosas. */
+const PROMESAS = [
+  "garantizado", "garantizada", "100% efectivo", "resultados en", "bajar de peso",
+  "baja de peso", "adelgazar", "adelgaza", "quema grasa", "sin dieta", "sin ejercicio",
+  "kilos en", "cura", "milagro", "milagroso", "elimina la grasa",
+];
+
+const ACORTADORES = /\b(bit\.ly|tinyurl\.com|cutt\.ly|t\.co|goo\.gl|is\.gd|shorturl\.at|wa\.me|rebrand\.ly)\b/i;
+
+export function reglasMeta(payload: TemplatePayload): string[] {
+  const out: string[] = [];
+  const cuerpo = (payload.body_text ?? "").trim();
+  const todo = [payload.header_content, cuerpo, payload.footer_text].filter(Boolean).join("\n");
+
+  if (/^\{\{[^}]+\}\}/.test(cuerpo) || /\{\{[^}]+\}\}[\s.!?¡¿,;:]*$/.test(cuerpo)) {
+    out.push("El cuerpo no puede empezar ni terminar con una variable: pon texto antes y después de {{…}}.");
+  }
+  if (/\}\}\s*\{\{/.test(cuerpo)) {
+    out.push("Hay dos variables seguidas ({{1}}{{2}}): sepáralas con texto, Meta las rechaza.");
+  }
+  const variables = (cuerpo.match(/\{\{[^}]+\}\}/g) ?? []).length;
+  const palabras = cuerpo.replace(/\{\{[^}]+\}\}/g, " ").split(/\s+/).filter(Boolean).length;
+  if (variables > 0 && palabras < variables * 3) {
+    out.push("Mucha variable y poco texto: Meta pide que el texto deje claro qué irá en cada variable.");
+  }
+
+  if (payload.category === "Utility") {
+    const promo = PROMOCIONALES.find((t) => contieneTermino(todo, t));
+    if (promo || /\d+\s?%/.test(todo)) {
+      out.push(
+        `Tiene lenguaje de promoción («${promo ?? "%"}»): como UTILITY Meta la aprobará como MARKETING (más cara) y, si se repite, limita tus plantillas de utilidad. Quita la promo o márcala como Marketing.`,
+      );
+    }
+  }
+
+  const promesa = PROMESAS.find((t) => contieneTermino(todo, t));
+  if (promesa) {
+    out.push(
+      `«${promesa}»: Meta trata como engañosas las promesas de salud, peso o resultado garantizado. Habla del producto, no del resultado en el cuerpo.`,
+    );
+  }
+
+  if (ACORTADORES.test(todo) || (payload.buttons ?? []).some((b) => ACORTADORES.test(String((b as { url?: string }).url ?? "")))) {
+    out.push("Usa tu dominio completo: los acortadores (bit.ly, etc.) y los enlaces wa.me se rechazan.");
+  }
+
+  const letras = todo.replace(/\{\{[^}]+\}\}/g, "").replace(/[^A-Za-zÁÉÍÓÚÑáéíóúñ]/g, "");
+  const mayus = letras.replace(/[^A-ZÁÉÍÓÚÑ]/g, "").length;
+  if (letras.length >= 40 && mayus / letras.length > 0.3) {
+    out.push("Demasiadas MAYÚSCULAS: Meta lo toma como spam. Escribe normal y resalta con *negritas*.");
+  }
+  if (/([!¡?¿])\1{2,}/.test(todo)) {
+    out.push("Signos repetidos (!!!, ???): quítalos, suben el riesgo de rechazo.");
+  }
+  if (/^(hola|hey|que tal)?[\s!¡.,]*\{\{[^}]+\}\}?[\s!¡.,]*$/i.test(cuerpo) || palabras < 4) {
+    out.push("Texto demasiado corto o genérico: Meta lo aprueba como MARKETING o lo rechaza. Di de qué se trata.");
+  }
+  return out;
 }

@@ -46,3 +46,7 @@ next-env.d.ts
 # supabase
 supabase/.temp/
 supabase/.branches/
+
+# islas de WhatsApp: tokens y secretos (solo la plantilla se sube)
+/islas/*
+!/islas/ejemplo.json

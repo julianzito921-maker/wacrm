@@ -2,21 +2,22 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Bot, Sparkles, Settings2, BarChart3 } from 'lucide-react';
+import { Bot, Sparkles, Settings2, BarChart3, Users } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { AiPlayground } from '@/components/agents/ai-playground';
 import { AiUsageCard } from '@/components/agents/ai-usage';
+import { ListaAgentes } from '@/components/agents/lista-agentes';
 import { AiConfig } from '@/components/settings/ai-config';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
 
-type Tab = 'playground' | 'setup' | 'usage';
+type Tab = 'agentes' | 'playground' | 'setup' | 'usage';
 
 export default function AgentsPage() {
   const t = useTranslations('Agents');
   const { accountRole } = useAuth();
   const canViewUsage = accountRole ? canEditSettings(accountRole) : false;
-  const [tab, setTab] = useState<Tab>('playground');
+  const [tab, setTab] = useState<Tab>('agentes');
   const [decided, setDecided] = useState(false);
 
   // Land first-time users on Setup, returning users on the Playground.
@@ -26,7 +27,8 @@ export default function AgentsPage() {
       try {
         const res = await fetch('/api/ai/config');
         const data = await res.json().catch(() => ({}));
-        if (!cancelled) setTab(data?.configured ? 'playground' : 'setup');
+        // Sin clave de IA, primero la configuración; con clave, los agentes.
+        if (!cancelled) setTab(data?.configured ? 'agentes' : 'setup');
       } catch {
         if (!cancelled) setTab('setup');
       } finally {
@@ -57,6 +59,9 @@ export default function AgentsPage() {
           className="mt-6"
         >
           <TabsList>
+            <TabsTrigger value="agentes">
+              <Users className="mr-1.5 h-4 w-4" /> Agentes
+            </TabsTrigger>
             <TabsTrigger value="playground">
               <Sparkles className="mr-1.5 h-4 w-4" /> {t('tabPlayground')}
             </TabsTrigger>
@@ -69,6 +74,10 @@ export default function AgentsPage() {
               </TabsTrigger>
             )}
           </TabsList>
+
+          <TabsContent value="agentes" className="mt-4">
+            <ListaAgentes puedeEditar={canViewUsage} />
+          </TabsContent>
 
           <TabsContent value="playground" className="mt-4">
             <AiPlayground onGoToSetup={() => setTab('setup')} />

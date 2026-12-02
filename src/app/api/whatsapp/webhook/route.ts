@@ -1797,6 +1797,15 @@ async function findOrCreateContact(
   }
 
   if (existingContact) {
+    // Archivado por un número baneado y vuelve a escribir a un número
+    // vivo: reaparece en el dashboard (migración 101).
+    if ((existingContact as { archived_at?: string | null }).archived_at) {
+      const { error: errDesarchivar } = await supabaseAdmin()
+        .from('contacts')
+        .update({ archived_at: null })
+        .eq('id', existingContact.id)
+      if (errDesarchivar) console.error('[webhook] no se pudo desarchivar el contacto:', errDesarchivar.message)
+    }
     const patch = contactIdentityPatch(existingContact, identity)
     if (patch) {
       const { data: updated, error: updateError } = await supabaseAdmin()

@@ -13,6 +13,7 @@ import {
   validateTemplatePayload,
   type TemplatePayload,
 } from '@/lib/whatsapp/template-validators'
+import { esBotcake } from '@/lib/whatsapp/botcake'
 import { buildMetaTemplatePayload } from '@/lib/whatsapp/template-components'
 import { analizarPlantilla, tieneBotonBaja } from '@/lib/whatsapp/template-policy'
 import { ensureMediaHeaderHandle } from '@/lib/whatsapp/template-header-handle'
@@ -203,7 +204,7 @@ export async function POST(request: Request) {
       const admin = supabaseAdmin()
       let connQuery = admin
         .from('whatsapp_connections')
-        .select('id, waba_id, access_token')
+        .select('id, waba_id, access_token, phone_number_id')
         .eq('account_id', accountId)
         .eq('active', true)
       if (desiredConnectionId) {
@@ -214,6 +215,25 @@ export async function POST(request: Request) {
           .order('created_at', { ascending: true })
       }
       const { data: conn } = await connQuery.limit(1).maybeSingle()
+      // Puente Botcake: el CRM no tiene token de Meta para esa WABA. La
+      // plantilla queda como borrador (ya revisada aquí) y se da de alta
+      // a mano en Botcake → Administrador de WhatsApp; luego «Sincronizar».
+      if (esBotcake(conn?.phone_number_id as string | undefined)) {
+        const aviso =
+          'Este número va por Botcake: copia esta plantilla en Botcake → Administrador de WhatsApp → Plantillas para que Meta la apruebe, y después pulsa «Sincronizar».'
+        await saveTemplateRow(
+          supabase,
+          existingDraftId,
+          userId,
+          buildTemplateRow(accountId, payload, {
+            connectionId: (conn?.id as string | undefined) ?? null,
+            status: 'DRAFT',
+            metaTemplateId: null,
+            submissionError: aviso,
+          }),
+        )
+        return NextResponse.json({ error: aviso, code: 'botcake_manual' }, { status: 409 })
+      }
       let wabaId = (conn?.waba_id as string | undefined) ?? ''
       let accessToken: string
       connectionId = (conn?.id as string | undefined) ?? null
